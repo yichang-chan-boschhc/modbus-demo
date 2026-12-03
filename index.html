@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Modbus RTU Demo</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="page-shell">
+    <header class="hero">
+      <div>
+        <h1>Modbus RTU Demo</h1>
+        <p class="subtitle">Serial Master · request builder · CRC-16 · response decoder</p>
+      </div>
+      <span id="connectionBadge" class="status-badge">未連線</span>
+    </header>
+
+    <section class="connection-grid card">
+      <label><span>COM Port</span><select id="portSelect"><option value="">選擇已授權串口</option></select></label>
+      <button id="getPorts" class="button secondary" type="button">Get</button>
+      <label><span>Baud Rate</span><select id="baudRate">
+        <option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option>
+      </select></label>
+      <button id="openPort" class="button primary" type="button">Open</button>
+      <button id="closePort" class="button danger" type="button" disabled>Close</button>
+    </section>
+
+    <section class="workspace card">
+      <div class="mode-tabs">
+        <button class="tab active" id="readTab" type="button">Read</button>
+        <button class="tab" id="writeTab" type="button">Write</button>
+        <button class="tab" id="scanTab" type="button">Polling Scan</button>
+        <button class="tab" id="logTab" type="button">Data Log</button>
+        <button class="tab" id="remoteTab" type="button">AC Remote</button>
+      </div>
+
+      <div id="singleRequestPanel" class="modbus-grid single-request-panel">
+        <label><span>Slave ID</span><input id="slaveId" type="number" min="1" max="247" value="1"></label>
+        <label><span>Function Code</span><select id="functionCode">
+          <option value="3">03 · Read Holding Registers</option>
+          <option value="4">04 · Read Input Registers</option>
+          <option value="6">06 · Write Single Register</option>
+          <option value="16">10 · Write Multiple Registers</option>
+        </select></label>
+        <label><span>Start Address（HEX）</span><input id="startAddress" value="0000" maxlength="4" inputmode="text"></label>
+        <label id="quantityField"><span>Quantity</span><input id="quantity" type="number" min="1" max="125" value="1"></label>
+        <label id="valueField" hidden><span>Register Value（HEX）</span><input id="registerValue" value="0001" maxlength="4"></label>
+        <label id="multiValueField" hidden><span>Values（HEX，以空白分隔）</span><input id="registerValues" value="0001 0002"></label>
+      </div>
+
+      <section id="singleCommandPanel" class="command-panel">
+        <h2>Modbus Frame</h2>
+        <div class="frame-row">
+          <label for="requestFrame">Request（CRC 自動計算）</label>
+          <input id="requestFrame" readonly value="">
+          <button id="sendRequest" class="button primary" type="button">Send</button>
+        </div>
+        <div class="frame-row">
+          <label for="pollInterval">Auto Poll</label>
+          <select id="pollInterval">
+            <option value="0">關閉</option><option value="500">500 ms</option>
+            <option value="1000" selected>1000 ms</option><option value="2000">2000 ms</option><option value="5000">5000 ms</option>
+          </select>
+          <button id="pollButton" class="button secondary" type="button">Start Poll</button>
+        </div>
+      </section>
+
+      <section id="scanPanel" class="scan-panel" hidden>
+        <div class="modbus-grid">
+          <label><span>Start Slave ID</span><input id="scanSlaveStart" type="number" min="1" max="247" value="1"></label>
+          <label><span>End Slave ID</span><input id="scanSlaveEnd" type="number" min="1" max="247" value="247"></label>
+          <label><span>Function Code</span><select id="scanFunctionCode">
+            <option value="3">03 · Holding Registers</option>
+            <option value="4">04 · Input Registers</option>
+          </select></label>
+          <label><span>Start Address</span><input id="scanAddress" type="number" min="0" max="65535" value="0"></label>
+          <label><span>Quantity</span><input id="scanQuantity" type="number" min="1" max="125" value="1"></label>
+          <label><span>Timeout（ms）</span><input id="scanTimeout" type="number" min="20" max="5000" value="150"></label>
+        </div>
+        <div class="scan-actions">
+          <button id="startScan" class="button primary" type="button">Start Scan</button>
+          <button id="stopScan" class="button danger" type="button" disabled>Stop Scan</button>
+          <strong id="scanProgress">尚未開始</strong>
+        </div>
+        <table>
+          <thead><tr><th>Slave ID</th><th>狀態</th><th>回覆時間</th><th>暫存器值</th><th>原始回覆</th></tr></thead>
+          <tbody id="scanRows"><tr><td colspan="5">設定掃描範圍後按 Start Scan</td></tr></tbody>
+        </table>
+      </section>
+
+      <section id="decodedPanel" class="decoded-panel">
+        <div class="decoded-heading">
+          <h2>Decoded Response</h2>
+          <span id="decodeStatus" class="status-badge">等待回覆</span>
+        </div>
+        <div class="result-grid">
+          <div><span>Slave</span><strong id="resultSlave">--</strong></div>
+          <div><span>Function</span><strong id="resultFunction">--</strong></div>
+          <div><span>CRC</span><strong id="resultCrc">--</strong></div>
+          <div><span>Byte Count</span><strong id="resultBytes">--</strong></div>
+        </div>
+        <table>
+          <thead><tr><th>暫存器位址</th><th>HEX</th><th>Unsigned</th><th>Signed</th></tr></thead>
+          <tbody id="registerRows"><tr><td colspan="4">尚未收到有效 Modbus 回覆</td></tr></tbody>
+        </table>
+      </section>
+
+      <section id="dataLogPanel" class="log-panel" hidden>
+        <div class="log-tools">
+          <span id="logCount">共 0 筆</span>
+          <select id="logFormat">
+            <option value="csv">CSV</option>
+            <option value="txt">TXT</option>
+            <option value="json">JSON</option>
+          </select>
+          <button id="saveLog" class="button primary" type="button">儲存 Log</button>
+          <button id="clearDataLog" class="button secondary" type="button">清除記錄</button>
+        </div>
+        <p class="path-note">點選「儲存 Log」後，瀏覽器會開啟另存新檔視窗，可自行選擇儲存資料夾與檔名。</p>
+        <div class="log-table-wrap">
+          <table>
+            <thead><tr><th>序號</th><th>日期時間</th><th>間隔(ms)</th><th>方向</th><th>Slave</th><th>Function</th><th>CRC</th><th>HEX</th></tr></thead>
+            <tbody id="dataLogRows"><tr><td colspan="8">尚未記錄資料</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="remotePanel" class="remote-panel" hidden>
+        <div class="remote-poll-toolbar">
+          <label class="poll-interval-label"><span>輪巡間隔</span><input id="remotePollInterval" type="number" min="20" max="10000" value="200"><span>ms</span></label>
+          <button id="startRemotePoll" class="button primary" type="button">開始輪巡</button>
+          <button id="stopRemotePoll" class="button danger" type="button" disabled>停止輪巡</button>
+          <span id="remotePollStatus">輪巡未啟動</span>
+        </div>
+        <details class="register-map">
+          <summary>Modbus 暫存器設定</summary>
+          <div class="modbus-grid">
+            <label><span>Slave ID</span><input id="remoteSlave" type="number" min="1" max="247" value="1"></label>
+            <label><span>電源 Address（HEX）</span><input id="addrPower" value="0020" maxlength="4"></label>
+            <label><span>模式 Address（HEX）</span><input id="addrMode" value="0021" maxlength="4"></label>
+            <label><span>風速 Address（HEX）</span><input id="addrFan" value="0022" maxlength="4"></label>
+            <label><span>設定溫度 Address（HEX）</span><input id="addrSetTemp" value="0023" maxlength="4"></label>
+          </div>
+        </details>
+
+        <div class="ac-remote">
+          <div class="ac-brand">HITACHI</div>
+          <div class="ac-display">
+            <div class="ac-status-grid">
+              <div><span>冷／暖房</span><b id="remoteRoomTemp">28 °C</b></div>
+              <div><span>模式</span><b id="remoteMode">冷氣</b></div>
+              <div><span>風量</span><b id="remoteFan">自動</b></div>
+              <div><span>設定溫度</span><b id="remoteSetTemp">28 °C</b></div>
+              <div><span>電源</span><b id="remotePower">停止</b></div>
+              <div><span>Slave ID</span><b id="remoteSlaveDisplay">1</b></div>
+            </div>
+          </div>
+
+          <div class="mode-buttons">
+            <button type="button" data-mode="0">冷氣</button>
+            <button type="button" data-mode="1">除濕</button>
+            <button type="button" data-mode="2">送風</button>
+            <button type="button" data-mode="3">自動</button>
+            <button type="button" data-mode="4">暖氣</button>
+          </div>
+
+          <div class="remote-controls">
+            <button id="remotePowerButton" class="remote-power" type="button">電源</button>
+            <button id="tempDown" type="button">−</button>
+            <span>溫度</span>
+            <button id="tempUp" type="button">＋</button>
+            <button id="fanCycle" type="button">風量</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section class="logs card">
+      <div class="log-heading"><div><p class="eyebrow">SERIAL TRAFFIC</p><h2>Request</h2></div><button id="clearLog" class="button subtle">清除</button></div>
+      <textarea id="requestLog" readonly></textarea>
+      <div class="log-heading response-heading"><h2>Response</h2></div>
+      <textarea id="responseLog" readonly></textarea>
+    </section>
+    <p id="notice" class="notice" role="status"></p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
