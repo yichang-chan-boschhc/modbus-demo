@@ -4,7 +4,7 @@ const state = {
   mode: "read", rx: [], frameTimer: null, pollTimer: null,
   scanRunning: false, scanSlave: null, scanStarted: 0, scanTimer: null,
   dataLog: [], lastLogTime: null,
-  remote: { power: 0, mode: 0, fan: 5, setTemp: 28 },
+  remote: { power: 0, mode: 0, fan: 5, setTemp: 28, roomTemp: 28 },
   remotePollTimer: null, remotePollBusy: false,
   remotePollQueue: [], remotePollActiveId: null, remotePollTimeout: null,
   controlBusy: false, controlExpected: null, controlTimeout: null, resumeRemotePoll: false
@@ -354,6 +354,7 @@ function renderRemote() {
   $("remoteMode").textContent = modeNames[state.remote.mode];
   $("remoteFan").textContent = fanNames[state.remote.fan] ?? `風速 ${state.remote.fan}`;
   $("remoteSetTemp").textContent = `${state.remote.setTemp} °C`;
+  $("remoteRoomTemp").textContent = `${state.remote.roomTemp} °C`;
   $("remotePower").textContent = state.remote.power ? "運轉" : "停止";
   $("remoteSlaveDisplay").textContent = $("remoteSlave").value;
   document.querySelectorAll("[data-mode]").forEach((button) =>
@@ -367,11 +368,16 @@ function normalizeRemoteFan() {
 
 function buildRemoteReadRequests() {
   const slave = integer("remoteSlave", "Slave ID", 1, 247);
+  const roomTempAddress = parseInt($("addrRoomTemp").value, 16);
+  if (!/^[0-9a-f]{1,4}$/i.test($("addrRoomTemp").value)) {
+    throw new Error("室內溫度 Address 必須為 HEX");
+  }
   return [
     { id: 0x20, frame: withCrc([slave, 0x03, 0x00, 0x20, 0x00, 0x01]) },
     { id: 0x21, frame: withCrc([slave, 0x03, 0x00, 0x21, 0x00, 0x01]) },
     { id: 0x22, frame: withCrc([slave, 0x03, 0x00, 0x22, 0x00, 0x01]) },
-    { id: 0x23, frame: withCrc([slave, 0x03, 0x00, 0x23, 0x00, 0x01]) }
+    { id: 0x23, frame: withCrc([slave, 0x03, 0x00, 0x23, 0x00, 0x01]) },
+    { id: roomTempAddress, frame: withCrc([slave, 0x03, (roomTempAddress >> 8) & 255, roomTempAddress & 255, 0x00, 0x01]) }
   ];
 }
 
@@ -387,6 +393,9 @@ function decodeRemoteStatus(frame) {
   if (state.remotePollActiveId === 0x21) state.remote.mode = value;
   if (state.remotePollActiveId === 0x22) state.remote.fan = value;
   if (state.remotePollActiveId === 0x23) state.remote.setTemp = value;
+  if (state.remotePollActiveId === parseInt($("addrRoomTemp").value, 16)) {
+    state.remote.roomTemp = value;
+  }
   normalizeRemoteFan();
   renderRemote();
   $("connectionBadge").textContent = "已連線 · 200 ms 更新";
