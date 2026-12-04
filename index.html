@@ -31,6 +31,7 @@
         <button class="tab active" id="readTab" type="button">Read</button>
         <button class="tab" id="writeTab" type="button">Write</button>
         <button class="tab" id="scanTab" type="button">Polling Scan</button>
+        <button class="tab" id="registerScanTab" type="button">Register Scan</button>
         <button class="tab" id="logTab" type="button">Data Log</button>
         <button class="tab" id="remoteTab" type="button">AC Remote</button>
       </div>
@@ -87,6 +88,31 @@
           <thead><tr><th>Slave ID</th><th>狀態</th><th>回覆時間</th><th>暫存器值</th><th>原始回覆</th></tr></thead>
           <tbody id="scanRows"><tr><td colspan="5">設定掃描範圍後按 Start Scan</td></tr></tbody>
         </table>
+      </section>
+
+      <section id="registerScanPanel" class="scan-panel" hidden>
+        <div class="modbus-grid">
+          <label><span>Slave ID</span><input id="regScanSlave" type="number" min="1" max="247" value="1"></label>
+          <label><span>Function Code</span><select id="regScanFunction">
+            <option value="3">03 · Holding Registers</option>
+            <option value="4">04 · Input Registers</option>
+          </select></label>
+          <label><span>Start Address（HEX）</span><input id="regScanStart" value="0000" maxlength="4"></label>
+          <label><span>End Address（HEX）</span><input id="regScanEnd" value="00FF" maxlength="4"></label>
+          <label><span>Step / Quantity</span><input id="regScanQuantity" type="number" min="1" max="125" value="1"></label>
+          <label><span>Timeout（ms）</span><input id="regScanTimeout" type="number" min="20" max="5000" value="150"></label>
+        </div>
+        <div class="scan-actions">
+          <button id="startRegisterScan" class="button primary" type="button">Start Register Scan</button>
+          <button id="stopRegisterScan" class="button danger" type="button" disabled>Stop Scan</button>
+          <strong id="registerScanProgress">尚未開始</strong>
+        </div>
+        <div class="log-table-wrap">
+          <table>
+            <thead><tr><th>Address</th><th>HEX Value</th><th>Unsigned</th><th>Signed</th><th>狀態</th><th>回覆時間</th><th>原始回覆</th></tr></thead>
+            <tbody id="registerScanRows"><tr><td colspan="7">設定範圍後按 Start Register Scan</td></tr></tbody>
+          </table>
+        </div>
       </section>
 
       <section id="decodedPanel" class="decoded-panel">

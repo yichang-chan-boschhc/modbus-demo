@@ -8,7 +8,9 @@ const state = {
   remote: { power: 0, mode: 0, fan: 5, setTemp: 28, roomTemp: 28 },
   remotePollTimer: null, remotePollBusy: false,
   remotePollQueue: [], remotePollActiveId: null, remotePollTimeout: null,
-  controlBusy: false, controlExpected: null, controlTimeout: null, resumeRemotePoll: false
+  controlBusy: false, controlExpected: null, controlTimeout: null, resumeRemotePoll: false,
+  registerScanRunning: false, registerScanAddress: 0, registerScanStarted: 0,
+  registerScanTimer: null, registerScanBusy: false, registerScanAddresses: []
 };
 const ports = [];
 const fanValuesByMode = {
@@ -181,6 +183,10 @@ function flushResponse() {
     finishScanItem(frame);
     return;
   }
+  if (state.registerScanRunning) {
+    finishRegisterScanItem(frame);
+    return;
+  }
   decodeResponse(frame);
 }
 
@@ -289,15 +295,17 @@ async function closePort() {
 
 function setMode(mode) {
   state.mode = mode;
-  ["readTab", "writeTab", "scanTab", "logTab", "remoteTab"].forEach((id) => $(id).classList.toggle("active", id.startsWith(mode)));
+  ["readTab", "writeTab", "scanTab", "registerScanTab", "logTab", "remoteTab"].forEach((id) => $(id).classList.toggle("active", id.startsWith(mode)));
   const scanning = mode === "scan";
+  const registerScanning = mode === "registerScan";
   const logging = mode === "log";
   const remote = mode === "remote";
   document.querySelector(".workspace").classList.toggle("is-scan", scanning);
-  $("singleRequestPanel").hidden = scanning || logging || remote;
-  $("singleCommandPanel").hidden = scanning || logging || remote;
-  $("decodedPanel").hidden = scanning || logging || remote;
+  $("singleRequestPanel").hidden = scanning || registerScanning || logging || remote;
+  $("singleCommandPanel").hidden = scanning || registerScanning || logging || remote;
+  $("decodedPanel").hidden = scanning || registerScanning || logging || remote;
   $("scanPanel").hidden = !scanning;
+  $("registerScanPanel").hidden = !registerScanning;
   $("dataLogPanel").hidden = !logging;
   $("remotePanel").hidden = !remote;
   if (mode === "read" && ![3, 4].includes(Number($("functionCode").value))) $("functionCode").value = "3";
@@ -620,6 +628,101 @@ function stopScan() {
   $("startScan").disabled = false; $("stopScan").disabled = true;
 }
 
+function parseHexAddress(id, label) {
+  const text = $(id).value.trim();
+  if (!/^[0-9a-f]{1,4}$/i.test(text)) throw new Error(`${label} 必須為 1-4 位 HEX`);
+  return parseInt(text, 16);
+}
+
+async function scanNextRegister() {
+  if (!state.registerScanRunning || !state.registerScanAddresses.length) {
+    stopRegisterScan();
+    notice("Register Scan 完成");
+    return;
+  }
+  state.registerScanAddress = state.registerScanAddresses.shift();
+  const slave = integer("regScanSlave", "Slave ID", 1, 247);
+  const fc = Number($("regScanFunction").value);
+  const quantity = integer("regScanQuantity", "Step / Quantity", 1, 125);
+  state.registerScanStarted = performance.now();
+  state.registerScanBusy = true;
+  $("registerScanProgress").textContent =
+    `Scanning 0x${state.registerScanAddress.toString(16).padStart(4, "0").toUpperCase()} · remaining ${state.registerScanAddresses.length}`;
+  const timeout = integer("regScanTimeout", "Timeout", 20, 5000);
+  state.registerScanTimer = setTimeout(() => finishRegisterScanItem(null), timeout);
+  const address = state.registerScanAddress;
+  try {
+    await sendFrame(withCrc([slave, fc, (address >> 8) & 255, address & 255, (quantity >> 8) & 255, quantity & 255]));
+  } catch (error) {
+    stopRegisterScan();
+    notice(error.message, true);
+  }
+}
+
+function finishRegisterScanItem(frame) {
+  if (!state.registerScanBusy) return;
+  clearTimeout(state.registerScanTimer);
+  state.registerScanBusy = false;
+  const address = state.registerScanAddress;
+  const elapsed = Math.round(performance.now() - state.registerScanStarted);
+  const row = [...$("registerScanRows").rows].find((item) => Number(item.dataset.address) === address);
+  if (!row) return;
+
+  if (!frame) {
+    row.cells[4].innerHTML = '<span class="scan-timeout">逾時</span>';
+    row.cells[5].textContent = `>${elapsed} ms`;
+  } else {
+    const received = frame.at(-2) | (frame.at(-1) << 8);
+    const valid = frame[0] === Number($("regScanSlave").value) &&
+      crc16(frame.slice(0, -2)) === received;
+    row.cells[6].textContent = toHex(frame);
+    row.cells[5].textContent = `${elapsed} ms`;
+    if (!valid) {
+      row.cells[4].innerHTML = '<span class="scan-error">CRC/ID 錯誤</span>';
+    } else if (frame[1] & 0x80) {
+      row.cells[4].innerHTML = `<span class="scan-error">Exception 0x${frame[2].toString(16).padStart(2, "0")}</span>`;
+    } else {
+      const values = [];
+      for (let index = 0; index < frame[2]; index += 2) {
+        const value = (frame[3 + index] << 8) | frame[4 + index];
+        values.push(value);
+      }
+      row.cells[1].textContent = values.map((value) => value.toString(16).padStart(4, "0").toUpperCase()).join(" ");
+      row.cells[2].textContent = values.join(" ");
+      row.cells[3].textContent = values.map((value) => value >= 0x8000 ? value - 0x10000 : value).join(" ");
+      row.cells[4].innerHTML = '<span class="scan-ok">回覆</span>';
+    }
+  }
+  setTimeout(scanNextRegister, 20);
+}
+
+async function startRegisterScan() {
+  if (!state.writer) return notice("請先連接串口", true);
+  stopPoll();
+  const start = parseHexAddress("regScanStart", "Start Address");
+  const end = parseHexAddress("regScanEnd", "End Address");
+  const quantity = integer("regScanQuantity", "Step / Quantity", 1, 125);
+  if (start > end) return notice("Start Address 不可大於 End Address", true);
+  state.registerScanAddresses = [];
+  for (let address = start; address <= end; address += quantity) state.registerScanAddresses.push(address);
+  $("registerScanRows").innerHTML = state.registerScanAddresses.map((address) =>
+    `<tr data-address="${address}"><td>0x${address.toString(16).padStart(4, "0").toUpperCase()}</td><td>--</td><td>--</td><td>--</td><td>等待</td><td>--</td><td>--</td></tr>`
+  ).join("");
+  state.registerScanRunning = true;
+  $("startRegisterScan").disabled = true;
+  $("stopRegisterScan").disabled = false;
+  scanNextRegister();
+}
+
+function stopRegisterScan() {
+  clearTimeout(state.registerScanTimer);
+  state.registerScanRunning = false;
+  state.registerScanBusy = false;
+  state.registerScanAddresses = [];
+  $("startRegisterScan").disabled = false;
+  $("stopRegisterScan").disabled = true;
+}
+
 ["slaveId", "quantity", "registerValue", "registerValues"].forEach((id) => $(id).addEventListener("input", updateFrame));
 $("functionCode").addEventListener("change", () => { updateFields(); updateFrame(); });
 $("startAddress").addEventListener("input", (event) => {
@@ -629,6 +732,7 @@ $("startAddress").addEventListener("input", (event) => {
 $("readTab").addEventListener("click", () => setMode("read"));
 $("writeTab").addEventListener("click", () => setMode("write"));
 $("scanTab").addEventListener("click", () => setMode("scan"));
+$("registerScanTab").addEventListener("click", () => setMode("registerScan"));
 $("logTab").addEventListener("click", () => setMode("log"));
 $("remoteTab").addEventListener("click", () => setMode("remote"));
 $("getPorts").addEventListener("click", choosePort);
@@ -638,6 +742,11 @@ $("sendRequest").addEventListener("click", sendRequest);
 $("pollButton").addEventListener("click", startPoll);
 $("startScan").addEventListener("click", startScan);
 $("stopScan").addEventListener("click", stopScan);
+$("startRegisterScan").addEventListener("click", startRegisterScan);
+$("stopRegisterScan").addEventListener("click", stopRegisterScan);
+["regScanStart", "regScanEnd"].forEach((id) => $(id).addEventListener("input", (event) => {
+  event.target.value = event.target.value.replace(/[^0-9a-f]/gi, "").slice(0, 4).toUpperCase();
+}));
 $("clearLog").addEventListener("click", () => { $("requestLog").value = ""; $("responseLog").value = ""; });
 $("saveLog").addEventListener("click", downloadLog);
 $("clearDataLog").addEventListener("click", () => {
