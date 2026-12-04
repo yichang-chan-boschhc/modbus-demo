@@ -3,6 +3,7 @@ const state = {
   port: null, reader: null, writer: null, reading: false,
   mode: "read", rx: [], frameTimer: null, pollTimer: null,
   scanRunning: false, scanSlave: null, scanStarted: 0, scanTimer: null,
+  scanResponseHits: new Map(), lastDuplicateSlave: null,
   dataLog: [], lastLogTime: null,
   remote: { power: 0, mode: 0, fan: 5, setTemp: 28, roomTemp: 28 },
   remotePollTimer: null, remotePollBusy: false,
@@ -534,6 +535,28 @@ function scanRow(slave) {
 function finishScanItem(frame) {
   clearTimeout(state.scanTimer);
   const slave = state.scanSlave;
+
+  if (frame) {
+    const received = frame.length >= 4 ? frame.at(-2) | (frame.at(-1) << 8) : -1;
+    const responseValid = frame[0] > 0 && crc16(frame.slice(0, -2)) === received;
+    if (responseValid) {
+      const nowTime = performance.now();
+      const previous = state.scanResponseHits.get(frame[0]);
+      const hits = previous && nowTime - previous.time < 2500 ? previous.count + 1 : 1;
+      state.scanResponseHits.set(frame[0], { count: hits, time: nowTime });
+
+      if (hits >= 2 && state.lastDuplicateSlave !== frame[0]) {
+        state.lastDuplicateSlave = frame[0];
+        const row = scanRow(frame[0]);
+        if (row) {
+          row.cells[1].innerHTML = '<span class="scan-error">重複站號警告</span>';
+          row.cells[2].textContent = "2 次回覆";
+        }
+        window.alert(`警告：Slave ID ${frame[0]} 在短時間內回覆 2 次，可能存在重複站號。`);
+      }
+    }
+  }
+
   if (frame && frame[0] !== slave) {
     const lateRow = scanRow(frame[0]);
     if (lateRow && lateRow.cells[1].textContent === "逾時") {
@@ -565,6 +588,10 @@ function finishScanItem(frame) {
       row.cells[2].textContent = `${elapsed} ms`;
       row.cells[4].textContent = toHex(frame);
     }
+    if (state.lastDuplicateSlave === slave) {
+      row.cells[1].innerHTML = '<span class="scan-error">重複站號警告</span>';
+      row.cells[2].textContent = "2 次回覆";
+    }
   }
   state.scanSlave++;
   setTimeout(scanNext, 20);
@@ -576,6 +603,8 @@ async function startScan() {
   const start = integer("scanSlaveStart", "Start Slave ID", 1, 247);
   const end = integer("scanSlaveEnd", "End Slave ID", 1, 247);
   if (start > end) return notice("Start Slave ID 不可大於 End Slave ID", true);
+  state.scanResponseHits.clear();
+  state.lastDuplicateSlave = null;
   $("scanRows").innerHTML = "";
   for (let slave = start; slave <= end; slave++) {
     $("scanRows").insertAdjacentHTML("beforeend", `<tr><td>${slave}</td><td>等待</td><td>--</td><td>--</td><td>--</td></tr>`);
