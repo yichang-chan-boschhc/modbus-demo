@@ -100,7 +100,8 @@
           <label><span>Start Address（HEX）</span><input id="regScanStart" value="0000" maxlength="4"></label>
           <label><span>End Address（HEX）</span><input id="regScanEnd" value="00FF" maxlength="4"></label>
           <label><span>Step / Quantity</span><input id="regScanQuantity" type="number" min="1" max="125" value="1"></label>
-          <label><span>Timeout（ms）</span><input id="regScanTimeout" type="number" min="20" max="5000" value="150"></label>
+          <label><span>Timeout（ms）</span><input id="regScanTimeout" type="number" min="100" max="5000" step="10" value="500"></label>
+          <label><span>下一筆延遲（ms）</span><input id="regScanDelay" type="number" min="20" max="5000" step="10" value="100" title="收到回應或逾時後，等待 RS-485 線路釋放再送下一筆"></label>
         </div>
         <div class="scan-actions">
           <button id="startRegisterScan" class="button primary" type="button">Start Register Scan</button>

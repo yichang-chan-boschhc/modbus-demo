@@ -10,7 +10,8 @@ const state = {
   remotePollQueue: [], remotePollActiveId: null, remotePollTimeout: null,
   controlBusy: false, controlExpected: null, controlTimeout: null, resumeRemotePoll: false,
   registerScanRunning: false, registerScanAddress: 0, registerScanStarted: 0,
-  registerScanTimer: null, registerScanBusy: false, registerScanAddresses: []
+  registerScanTimer: null, registerScanNextTimer: null,
+  registerScanBusy: false, registerScanAddresses: []
 };
 const ports = [];
 const fanValuesByMode = {
@@ -648,7 +649,7 @@ async function scanNextRegister() {
   state.registerScanBusy = true;
   $("registerScanProgress").textContent =
     `Scanning 0x${state.registerScanAddress.toString(16).padStart(4, "0").toUpperCase()} · remaining ${state.registerScanAddresses.length}`;
-  const timeout = integer("regScanTimeout", "Timeout", 20, 5000);
+  const timeout = integer("regScanTimeout", "Timeout", 100, 5000);
   state.registerScanTimer = setTimeout(() => finishRegisterScanItem(null), timeout);
   const address = state.registerScanAddress;
   try {
@@ -693,7 +694,11 @@ function finishRegisterScanItem(frame) {
       row.cells[4].innerHTML = '<span class="scan-ok">回覆</span>';
     }
   }
-  setTimeout(scanNextRegister, 20);
+  const gap = integer("regScanDelay", "下一筆延遲", 20, 5000);
+  state.registerScanNextTimer = setTimeout(() => {
+    state.registerScanNextTimer = null;
+    scanNextRegister();
+  }, gap);
 }
 
 async function startRegisterScan() {
@@ -716,6 +721,8 @@ async function startRegisterScan() {
 
 function stopRegisterScan() {
   clearTimeout(state.registerScanTimer);
+  clearTimeout(state.registerScanNextTimer);
+  state.registerScanNextTimer = null;
   state.registerScanRunning = false;
   state.registerScanBusy = false;
   state.registerScanAddresses = [];
