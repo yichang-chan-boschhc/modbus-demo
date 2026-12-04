@@ -212,8 +212,17 @@ function decodeResponse(frame) {
 function populatePorts(selected = null) {
   const select = $("portSelect");
   select.innerHTML = '<option value="">選擇已授權串口</option>';
-  ports.forEach((port, i) => select.add(new Option(`Serial ${i + 1}`, String(i))));
+  ports.forEach((port, i) => select.add(new Option(describePort(port, i), String(i))));
   if (selected) select.value = String(ports.indexOf(selected));
+}
+
+function describePort(port, index) {
+  const info = port.getInfo?.() ?? {};
+  const usb = info.usbVendorId
+    ? `VID ${info.usbVendorId.toString(16).toUpperCase().padStart(4, "0")}` +
+      (info.usbProductId ? ` · PID ${info.usbProductId.toString(16).toUpperCase().padStart(4, "0")}` : "")
+    : "USB/Serial";
+  return `Serial ${index + 1} · ${usb}`;
 }
 
 async function refreshGrantedPorts() {
@@ -230,7 +239,7 @@ async function choosePort() {
     if (!ports.includes(selected)) ports.push(selected);
     populatePorts(selected);
     state.port = selected;
-    notice(`已選擇 Serial ${ports.indexOf(selected) + 1}，正在連線`);
+    notice(`已選擇 ${describePort(selected, ports.indexOf(selected))}，正在連線`);
     await openPort();
   } catch (error) {
     if (error.name !== "NotFoundError") notice(error.message, true);
