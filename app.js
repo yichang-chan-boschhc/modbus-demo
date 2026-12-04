@@ -230,7 +230,8 @@ async function choosePort() {
     if (!ports.includes(selected)) ports.push(selected);
     populatePorts(selected);
     state.port = selected;
-    notice(`已選擇 Serial ${ports.indexOf(selected) + 1}，請按 Open`);
+    notice(`已選擇 Serial ${ports.indexOf(selected) + 1}，正在連線`);
+    await openPort();
   } catch (error) {
     if (error.name !== "NotFoundError") notice(error.message, true);
   }
