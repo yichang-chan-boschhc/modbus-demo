@@ -13,6 +13,16 @@ Supports:
 - CRC, Slave ID, and exception validation
 - Register decoding as HEX, unsigned, and signed
 - Configurable auto polling
+- Polling Scan defaults to a 500 ms timeout and a 100 ms delay between requests
+  (both configurable), and retries each timed-out Slave ID once. The result
+  indicates whether a retry was needed. Timeout starts after the serial write
+  completes. Scanning many unused IDs will take longer because of the retry.
+- Polling Scan flags a possible duplicate ID when two valid matching replies to
+  the first request are received before the next request. Replies in the same
+  serial read are handled separately. Retried requests are excluded because a
+  delayed first reply cannot be distinguished from the retry's reply. Colliding
+  or identical simultaneous replies may not be detected; CRC errors also have
+  other causes, so a warning is not conclusive.
 
 Run locally:
 

@@ -77,8 +77,11 @@
           </select></label>
           <label><span>Start Address</span><input id="scanAddress" type="number" min="0" max="65535" value="0"></label>
           <label><span>Quantity</span><input id="scanQuantity" type="number" min="1" max="125" value="1"></label>
-          <label><span>Timeout（ms）</span><input id="scanTimeout" type="number" min="20" max="5000" value="150"></label>
+          <label><span>Timeout（ms）</span><input id="scanTimeout" type="number" min="20" max="5000" value="500"></label>
+          <label><span>下一筆延遲（ms）</span><input id="scanDelay" type="number" min="20" max="5000" step="10" value="100" title="每次回覆或逾時後等待，再送出下一筆或重試"></label>
         </div>
+        <p>逾時的站號會自動重試一次；重試後仍未回覆才顯示逾時。</p>
+        <p>單次請求收到兩筆有效回覆時，顯示「疑似重複 ID」。只觀察第一次請求回覆後至下一筆請求前；重試的站號不判定。回覆碰撞或完全重疊可能無法識別，CRC 錯誤也不一定代表 ID 重複。</p>
         <div class="scan-actions">
           <button id="startScan" class="button primary" type="button">Start Scan</button>
           <button id="stopScan" class="button danger" type="button" disabled>Stop Scan</button>

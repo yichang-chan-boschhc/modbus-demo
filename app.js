@@ -3,7 +3,9 @@ const state = {
   port: null, reader: null, writer: null, reading: false,
   mode: "read", rx: [], frameTimer: null, pollTimer: null,
   scanRunning: false, scanSlave: null, scanStarted: 0, scanTimer: null,
-  scanResponseHits: new Map(), lastDuplicateSlave: null,
+  scanNextTimer: null, scanBusy: false, scanGeneration: 0, scanRetrying: false,
+  scanEnd: 0, scanTimeoutMs: 0, scanDelayMs: 0, scanRequestBody: [],
+  scanObserveSlave: null,
   dataLog: [], lastLogTime: null,
   remote: { power: 0, mode: 0, fan: 5, setTemp: 28, roomTemp: 28 },
   remotePollTimer: null, remotePollBusy: false,
@@ -128,9 +130,10 @@ function updateFrame() {
   }
 }
 
-async function sendFrame(frame) {
+async function sendFrame(frame, onWrite = null) {
   appendLog("requestLog", frame);
   if (!state.writer) throw new Error("請先連接串口；封包已先記錄在 Request");
+  if (onWrite) onWrite();
   await state.writer.write(frame);
 }
 
@@ -154,15 +157,20 @@ function expectedLength(data) {
 function processRx(value) {
   state.rx.push(...value);
   clearTimeout(state.frameTimer);
-  state.frameTimer = setTimeout(flushResponse, 80);
-  const needed = expectedLength(state.rx);
-  if (needed && state.rx.length >= needed) flushResponse();
+  state.frameTimer = null;
+  let needed = expectedLength(state.rx);
+  while (needed && state.rx.length >= needed) {
+    flushResponse(needed);
+    needed = expectedLength(state.rx);
+  }
+  if (state.rx.length) state.frameTimer = setTimeout(flushResponse, 80);
 }
 
-function flushResponse() {
+function flushResponse(length = state.rx.length) {
+  clearTimeout(state.frameTimer);
+  state.frameTimer = null;
   if (!state.rx.length) return;
-  const frame = new Uint8Array(state.rx);
-  state.rx.length = 0;
+  const frame = new Uint8Array(state.rx.splice(0, length));
   appendLog("responseLog", frame);
 
   if (state.controlBusy && state.controlExpected &&
@@ -181,6 +189,7 @@ function flushResponse() {
   if (state.mode === "remote" && decodeRemoteStatus(frame)) return;
 
   if (state.scanRunning && state.scanSlave !== null) {
+    if (observeDuplicateScanResponse(frame)) return;
     finishScanItem(frame);
     return;
   }
@@ -281,7 +290,7 @@ async function readLoop() {
 }
 
 async function closePort() {
-  stopPoll(); stopScan(); stopRemotePolling();
+  stopPoll(); stopScan(); stopRegisterScan(); stopRemotePolling();
   state.reading = false;
   try {
     await state.reader?.cancel(); state.reader?.releaseLock();
@@ -520,20 +529,27 @@ function stopPoll() {
 
 async function scanNext() {
   if (!state.scanRunning || state.scanSlave === null) return;
-  const end = integer("scanSlaveEnd", "End Slave ID", 1, 247);
+  state.scanObserveSlave = null;
+  const end = state.scanEnd;
   if (state.scanSlave > end) {
     stopScan(); notice("Polling Scan 完成"); return;
   }
   const slave = state.scanSlave;
-  $("scanProgress").textContent = `Scanning ${slave} / ${end}`;
-  state.scanStarted = performance.now();
-  const timeout = integer("scanTimeout", "Timeout", 20, 5000);
-  state.scanTimer = setTimeout(() => finishScanItem(null), timeout);
-  try { await sendFrame(buildScanRequest(slave)); }
-  catch (error) {
-    clearTimeout(state.scanTimer);
-    stopScan();
-    notice(error.message, true);
+  const generation = state.scanGeneration;
+  $("scanProgress").textContent = `Scanning ${slave} / ${end}${state.scanRetrying ? " · 重試" : ""}`;
+  state.scanBusy = true;
+  try {
+    await sendFrame(withCrc([slave, ...state.scanRequestBody]), () => {
+      state.scanStarted = performance.now();
+    });
+    if (state.scanRunning && state.scanGeneration === generation && state.scanBusy && state.scanSlave === slave) {
+      state.scanTimer = setTimeout(() => finishScanItem(null), state.scanTimeoutMs);
+    }
+  } catch (error) {
+    if (state.scanRunning && state.scanGeneration === generation) {
+      stopScan();
+      notice(error.message, true);
+    }
   }
 }
 
@@ -541,79 +557,104 @@ function scanRow(slave) {
   return [...$("scanRows").rows].find((row) => Number(row.cells[0]?.textContent) === slave) ?? null;
 }
 
-function finishScanItem(frame) {
-  clearTimeout(state.scanTimer);
-  const slave = state.scanSlave;
+function validScanResponse(frame, slave) {
+  if (frame.length < 5 || frame[0] !== slave) return false;
+  const received = frame.at(-2) | (frame.at(-1) << 8);
+  const fc = state.scanRequestBody[0];
+  const quantity = (state.scanRequestBody[3] << 8) | state.scanRequestBody[4];
+  return crc16(frame.slice(0, -2)) === received &&
+    ((frame[1] === (fc | 0x80) && frame.length === 5) ||
+     (frame[1] === fc && frame[2] === quantity * 2 && frame.length === frame[2] + 5));
+}
 
-  if (frame) {
-    const received = frame.length >= 4 ? frame.at(-2) | (frame.at(-1) << 8) : -1;
-    const responseValid = frame[0] > 0 && crc16(frame.slice(0, -2)) === received;
-    if (responseValid) {
-      const nowTime = performance.now();
-      const previous = state.scanResponseHits.get(frame[0]);
-      const hits = previous && nowTime - previous.time < 2500 ? previous.count + 1 : 1;
-      state.scanResponseHits.set(frame[0], { count: hits, time: nowTime });
-
-      if (hits >= 2 && state.lastDuplicateSlave !== frame[0]) {
-        state.lastDuplicateSlave = frame[0];
-        const row = scanRow(frame[0]);
-        if (row) {
-          row.cells[1].innerHTML = '<span class="scan-error">重複站號警告</span>';
-          row.cells[2].textContent = "2 次回覆";
-        }
-        window.alert(`警告：Slave ID ${frame[0]} 在短時間內回覆 2 次，可能存在重複站號。`);
-      }
-    }
+function observeDuplicateScanResponse(frame) {
+  const slave = state.scanObserveSlave;
+  if (slave === null || !validScanResponse(frame, slave)) return false;
+  const row = scanRow(slave);
+  if (row) {
+    row.cells[1].innerHTML = '<span class="scan-error">疑似重複 ID（2 次回覆）</span>';
+    row.cells[4].textContent += ` | ${toHex(frame)}`;
   }
+  state.scanObserveSlave = null;
+  return true;
+}
+
+function finishScanItem(frame) {
+  if (!state.scanRunning || !state.scanBusy) return;
+  const slave = state.scanSlave;
 
   if (frame && frame[0] !== slave) {
     const lateRow = scanRow(frame[0]);
-    if (lateRow && lateRow.cells[1].textContent === "逾時") {
+    const received = frame.length >= 4 ? frame.at(-2) | (frame.at(-1) << 8) : -1;
+    if (frame.length >= 5 && crc16(frame.slice(0, -2)) === received &&
+        lateRow && lateRow.cells[1].textContent.startsWith("逾時")) {
       lateRow.cells[1].innerHTML = '<span class="scan-ok">延遲回覆</span>';
       lateRow.cells[4].textContent = toHex(frame);
     }
-    state.scanTimer = setTimeout(() => finishScanItem(null), integer("scanTimeout", "Timeout", 20, 5000));
     return;
   }
+  clearTimeout(state.scanTimer);
+  state.scanTimer = null;
+  state.scanBusy = false;
   const row = scanRow(slave);
   const elapsed = Math.round(performance.now() - state.scanStarted);
+  if (!frame && !state.scanRetrying) {
+    state.scanRetrying = true;
+    if (row) {
+      row.cells[1].innerHTML = '<span class="scan-timeout">逾時，準備重試</span>';
+      row.cells[2].textContent = `>${elapsed} ms`;
+    }
+    state.scanNextTimer = setTimeout(scanNext, state.scanDelayMs);
+    return;
+  }
   if (row) {
     if (!frame) {
-      row.cells[1].innerHTML = '<span class="scan-timeout">逾時</span>';
+      row.cells[1].innerHTML = '<span class="scan-timeout">逾時（已重試）</span>';
       row.cells[2].textContent = `>${elapsed} ms`;
     } else {
-      const received = frame.length >= 4 ? frame.at(-2) | (frame.at(-1) << 8) : -1;
-      const valid = frame[0] === slave && crc16(frame.slice(0, -2)) === received;
+      const valid = validScanResponse(frame, slave);
       if (!valid) {
         row.cells[1].innerHTML = '<span class="scan-error">CRC/ID 錯誤</span>';
       } else if (frame[1] & 0x80) {
         row.cells[1].innerHTML = `<span class="scan-error">Exception 0x${frame[2].toString(16)}</span>`;
       } else {
-        row.cells[1].innerHTML = '<span class="scan-ok">回覆</span>';
+        row.cells[1].innerHTML = state.scanRetrying
+          ? '<span class="scan-ok">回覆（重試）</span>'
+          : '<span class="scan-ok">回覆</span>';
         const values = [];
         for (let i = 0; i < frame[2]; i += 2) values.push(((frame[3+i] << 8) | frame[4+i]).toString(16).padStart(4, "0").toUpperCase());
         row.cells[3].textContent = values.join(" ");
       }
+      if (valid && !state.scanRetrying) state.scanObserveSlave = slave;
       row.cells[2].textContent = `${elapsed} ms`;
       row.cells[4].textContent = toHex(frame);
     }
-    if (state.lastDuplicateSlave === slave) {
-      row.cells[1].innerHTML = '<span class="scan-error">重複站號警告</span>';
-      row.cells[2].textContent = "2 次回覆";
-    }
   }
   state.scanSlave++;
-  setTimeout(scanNext, 20);
+  state.scanRetrying = false;
+  state.scanNextTimer = setTimeout(scanNext, state.scanDelayMs);
 }
 
 async function startScan() {
   if (!state.writer) return notice("請先連接串口", true);
   stopPoll();
-  const start = integer("scanSlaveStart", "Start Slave ID", 1, 247);
-  const end = integer("scanSlaveEnd", "End Slave ID", 1, 247);
-  if (start > end) return notice("Start Slave ID 不可大於 End Slave ID", true);
-  state.scanResponseHits.clear();
-  state.lastDuplicateSlave = null;
+  let start, end, request;
+  try {
+    start = integer("scanSlaveStart", "Start Slave ID", 1, 247);
+    end = integer("scanSlaveEnd", "End Slave ID", 1, 247);
+    if (start > end) throw new Error("Start Slave ID 不可大於 End Slave ID");
+    state.scanTimeoutMs = integer("scanTimeout", "Timeout", 20, 5000);
+    state.scanDelayMs = integer("scanDelay", "下一筆延遲", 20, 5000);
+    request = buildScanRequest(start);
+  } catch (error) {
+    return notice(error.message, true);
+  }
+  stopRegisterScan();
+  state.scanGeneration++;
+  state.scanEnd = end;
+  state.scanRequestBody = [...request.slice(1, -2)];
+  state.scanRetrying = false;
+  state.scanObserveSlave = null;
   $("scanRows").innerHTML = "";
   for (let slave = start; slave <= end; slave++) {
     $("scanRows").insertAdjacentHTML("beforeend", `<tr><td>${slave}</td><td>等待</td><td>--</td><td>--</td><td>--</td></tr>`);
@@ -625,6 +666,11 @@ async function startScan() {
 
 function stopScan() {
   clearTimeout(state.scanTimer);
+  clearTimeout(state.scanNextTimer);
+  state.scanTimer = state.scanNextTimer = null;
+  state.scanGeneration++;
+  state.scanBusy = false;
+  state.scanObserveSlave = null;
   state.scanRunning = false; state.scanSlave = null;
   $("startScan").disabled = false; $("stopScan").disabled = true;
 }
@@ -704,6 +750,7 @@ function finishRegisterScanItem(frame) {
 async function startRegisterScan() {
   if (!state.writer) return notice("請先連接串口", true);
   stopPoll();
+  stopScan();
   const start = parseHexAddress("regScanStart", "Start Address");
   const end = parseHexAddress("regScanEnd", "End Address");
   const quantity = integer("regScanQuantity", "Step / Quantity", 1, 125);
