@@ -30,3 +30,5 @@
   line-height:1;
   white-space:nowrap;
 }
+.hero-meta{display:flex;flex-direction:column;align-items:flex-end;gap:8px}.project-meta{margin:0;color:var(--muted);font-size:13px;font-weight:600;text-align:right}
+@media(max-width:760px){.hero-meta{align-self:flex-end}}
